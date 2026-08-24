@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+<title>SMT / Rejection Monitor</title>
+<style>
+  :root {
+    --bg: #0A0D12; --panel: #12161D; --tilehead: #171C24; --hair: #232A35;
+    --text: #E6EAF0; --textsub: #8A94A6; --textmute: #5B6474;
+    --bull: #37C9A1; --bear: #E85D75; --signal: #E8A33D; --info: #5B8DEF; --violet: #B784F0;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    padding: 16px 14px 50px;
+  }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: var(--hair); border-radius: 8px; }
+  button { cursor: pointer; font-family: inherit; background: var(--panel); border: 1px solid var(--hair); color: var(--text); border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 600; }
+  button.ghost { color: var(--textsub); font-weight: 500; }
+  input[type=text], input[type=password] { background: var(--bg); border: 1px solid var(--hair); border-radius: 6px; color: var(--text); padding: 7px 10px; font-size: 12px; }
+  .row { display: flex; align-items: center; }
+  .between { justify-content: space-between; }
+  .gap6 { gap: 6px; } .gap8 { gap: 8px; } .gap10 { gap: 10px; }
+  .wrap-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  h1 { font-size: 18px; font-weight: 700; letter-spacing: .3px; margin: 0; }
+  .sub { font-size: 11.5px; color: var(--textsub); margin-top: 2px; }
+  .pill { padding: 6px 14px; border-radius: 20px; font-size: 12.5px; font-weight: 600; border: 1px solid var(--hair); background: var(--panel); color: var(--textsub); }
+  .pill.active { border-color: var(--signal); background: rgba(232,163,61,0.14); color: var(--signal); }
+  .dot { width: 7px; height: 7px; border-radius: 999px; display: inline-block; background: var(--textmute); }
+  .dot.ok { background: var(--bull); box-shadow: 0 0 6px var(--bull); }
+  .dot.bad { background: var(--bear); }
+  @keyframes pulseGlow { 0%,100% { box-shadow: 0 0 0 0 rgba(232,163,61,0.45);} 50% { box-shadow: 0 0 0 5px rgba(232,163,61,0);} }
+  @keyframes livedot { 0%,100% { opacity: 1;} 50% { opacity: .35;} }
+  .pulseb { animation: pulseGlow 1.5s ease-in-out infinite; }
+  .liveb { animation: livedot 1.6s ease-in-out infinite; }
+  @media (prefers-reduced-motion: reduce) { .pulseb, .liveb { animation: none; } }
+  .settings { background: var(--panel); border: 1px solid var(--hair); border-radius: 10px; padding: 12px; margin-bottom: 14px; font-size: 12.5px; display: none; }
+  .settings.open { display: block; }
+  .flash { background: rgba(232,163,61,0.12); border: 1px solid var(--signal); color: var(--signal); border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; display: none; justify-content: space-between; gap: 10px; }
+  .flash.show { display: flex; }
+  .grid4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+  .tile { background: var(--panel); border: 1px solid var(--hair); border-radius: 12px; overflow: hidden; }
+  .tilehead { background: var(--tilehead); padding: 10px 14px; border-bottom: 1px solid var(--hair); }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 20px; background: rgba(255,255,255,0.03); border: 1px solid var(--hair); font-size: 11px; color: var(--textsub); white-space: nowrap; }
+  .badge.active { background: rgba(232,163,61,0.14); border-color: var(--signal); color: var(--signal); }
+  .footnote { margin-top: 16px; font-size: 10.5px; color: var(--textmute); line-height: 1.6; }
+  #alertList { background: var(--panel); border: 1px solid var(--hair); border-radius: 12px; max-height: 340px; overflow-y: auto; }
+  .alertRow { display: flex; gap: 10px; padding: 9px 14px; border-bottom: 1px solid var(--hair); border-left: 3px solid var(--textsub); }
+  .alertEmpty { padding: 18px; font-size: 12.5px; color: var(--textmute); }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+
+<script>
+/* ============================================================
+   CONFIG
+   ============================================================ */
+const SYMBOLS = [
+  { id: 'NQ',     label: 'NQ',        sublabel: 'Nasdaq-100 · proxy QQQ',  feedSymbol: 'QQQ',       type: 'stock', decimals: 2 },
+  { id: 'ES',     label: 'ES / US500',sublabel: 'S&P 500 · proxy SPY',     feedSymbol: 'SPY',       type: 'stock', decimals: 2 },
+  { id: 'EURUSD', label: 'EURUSD',    sublabel: 'Spot FX',                 feedSymbol: 'EURUSD=X',  type: 'forex', decimals: 5 },
+  { id: 'DXY',    label: 'DXY',       sublabel: 'Dollar Index · proxy UUP',feedSymbol: 'UUP',       type: 'stock', decimals: 2 },
+];
+// Public CORS relays, tried in order until one returns usable data.
+// Using more than one avoids the monitor going dark if a single relay is rate-limited or briefly down.
+const CORS_RELAYS = [
+  u => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}`,
+  u => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,
+  u => `https://corsproxy.io/?url=${encodeURIComponent(u)}`,
+];
+const PAIRS = [
+  { id: 'NQ_ES',  a: 'NQ',     b: 'ES',  relation: 'correlated' },
+  { id: 'EU_DXY', a: 'EURUSD', b: 'DXY', relation: 'inverse' },
+];
+const TIMEFRAMES = [1, 2, 3, 4, 5];
+const POLL_MS = 30000;
+const LOOKBACK_SEC = 60 * 60 * 4;
+const KEY_OPEN_DEFS = [
+  { id: 'midnight', label: 'Midnight Open', hh: 0, mm: 0,  color: '#8A94A6' },
+  { id: 'london',   label: 'London Open',   hh: 2, mm: 0,  color: '#5B8DEF' },
+  { id: 'ny830',    label: 'NY 8:30',       hh: 8, mm: 30, color: '#E8A33D' },
+  { id: 'nycash',   label: 'NY Cash Open',  hh: 9, mm: 30, color: '#E8A33D' },
+];
+const C = { bull: '#37C9A1', bear: '#E85D75', signal: '#E8A33D', info: '#5B8DEF', violet: '#B784F0', mute: '#5B6474' };
+
+/* ============================================================
+   TIME HELPERS
+   ============================================================ */
+function nyParts(date) {
+  const fmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour12: false,
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const p = {};
+  fmt.formatToParts(date).forEach(x => { if (x.type !== 'literal') p[x.type] = x.value; });
+  return p;
+}
+function nyToUtcMs(y, m, d, hh, mm) {
+  let guess = Date.UTC(y, m - 1, d, hh, mm, 0);
+  for (let i = 0; i < 3; i++) {
+    const p = nyParts(new Date(guess));
+    const gotUtcIfSame = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, 0);
+    guess += Date.UTC(y, m - 1, d, hh, mm, 0) - gotUtcIfSame;
+  }
+  return guess;
+}
+function todaysKeyOpens() {
+  const p = nyParts(new Date());
+  const y = +p.year, m = +p.month, d = +p.day;
+  return KEY_OPEN_DEFS.map(k => ({ ...k, ms: nyToUtcMs(y, m, d, k.hh, k.mm) }));
+}
+
+/* ============================================================
+   DATA FETCH / RESAMPLE
+   ============================================================ */
+async function fetchCandles(sym) {
+  const to = Math.floor(Date.now() / 1000);
+  const from = to - LOOKBACK_SEC;
+  const target = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym.feedSymbol)}`
+    + `?period1=${from}&period2=${to}&interval=1m&includePrePost=false`;
+
+  let lastErr = new Error('no data');
+  for (const relay of CORS_RELAYS) {
+    try {
+      const res = await fetch(relay(target));
+      if (!res.ok) { lastErr = new Error(`HTTP ${res.status}`); continue; }
+      const data = await res.json();
+      const result = data && data.chart && data.chart.result && data.chart.result[0];
+      if (!result || !Array.isArray(result.timestamp)) {
+        const desc = data && data.chart && data.chart.error && data.chart.error.description;
+        lastErr = new Error(desc || 'no data (market closed?)');
+        continue;
+      }
+      const q = result.indicators && result.indicators.quote && result.indicators.quote[0];
+      const ts = result.timestamp;
+      const out = [];
+      if (q) {
+        for (let i = 0; i < ts.length; i++) {
+          const o = q.open[i], h = q.high[i], l = q.low[i], c = q.close[i];
+          if (o == null || h == null || l == null || c == null) continue; // gaps (halts, thin quoting)
+          out.push({ t: ts[i], o, h, l, c, v: (q.volume && q.volume[i]) || 0 });
+        }
+      }
+      if (!out.length) { lastErr = new Error('no data (market closed?)'); continue; }
+      return out;
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+function resample(candles, nMin) {
+  const bucketSec = nMin * 60;
+  const map = new Map();
+  for (const c of candles) {
+    const bt = Math.floor(c.t / bucketSec) * bucketSec;
+    let b = map.get(bt);
+    if (!b) map.set(bt, { t: bt, o: c.o, h: c.h, l: c.l, c: c.c, v: c.v || 0 });
+    else { b.h = Math.max(b.h, c.h); b.l = Math.min(b.l, c.l); b.c = c.c; b.v += (c.v || 0); }
+  }
+  return [...map.values()].sort((a, b) => a.t - b.t);
+}
+function findPivots(bars, k = 2) {
+  const highs = [], lows = [];
+  for (let i = k; i < bars.length - k; i++) {
+    const h = bars[i].h, l = bars[i].l;
+    let isHigh = true, isLow = true;
+    for (let j = i - k; j <= i + k; j++) {
+      if (j === i) continue;
+      if (bars[j].h >= h) isHigh = false;
+      if (bars[j].l <= l) isLow = false;
+    }
+    if (isHigh) highs.push({ i, t: bars[i].t, price: h });
+    if (isLow) lows.push({ i, t: bars[i].t, price: l });
+  }
+  return { highs, lows };
+}
+function pearson(xs, ys) {
+  const n = Math.min(xs.length, ys.length);
+  if (n < 6) return null;
+  const x = xs.slice(-n), y = ys.slice(-n);
+  const mx = x.reduce((a, b) => a + b, 0) / n, my = y.reduce((a, b) => a + b, 0) / n;
+  let num = 0, dx2 = 0, dy2 = 0;
+  for (let i = 0; i < n; i++) { const dx = x[i] - mx, dy = y[i] - my; num += dx * dy; dx2 += dx * dx; dy2 += dy * dy; }
+  const den = Math.sqrt(dx2 * dy2);
+  return den === 0 ? 0 : num / den;
+}
+function returnsOf(bars) {
+  const r = [];
+  for (let i = 1; i < bars.length; i++) r.push((bars[i].c - bars[i - 1].c) / (bars[i - 1].c || 1e-9));
+  return r;
+}
+
+/* ============================================================
+   SIGNAL ENGINES — evaluated only on fully closed bars
+   ============================================================ */
+function computeSignals(closedBars, keyOpens) {
+  const out = { rejections: [], absorption: [], exhaustion: [], keyOpenManip: [] };
+  if (closedBars.length < 8) return out;
+  const last = closedBars[closedBars.length - 1];
+  const range = (last.h - last.l) || 1e-9;
+  const body = Math.abs(last.c - last.o);
+  const upperWick = last.h - Math.max(last.o, last.c);
+  const lowerWick = Math.min(last.o, last.c) - last.l;
+  const lookback = closedBars.slice(Math.max(0, closedBars.length - 16), closedBars.length - 1);
+  const priorHigh = lookback.length ? Math.max(...lookback.map(b => b.h)) : last.h;
+  const priorLow  = lookback.length ? Math.min(...lookback.map(b => b.l)) : last.l;
+
+  if (lowerWick / range >= 0.55 && lowerWick >= body * 1.8 && last.c > last.l + range * 0.5) {
+    const swept = last.l < priorLow;
+    out.rejections.push({ direction: 'bullish', barT: last.t, sweptPivot: swept,
+      text: swept ? 'Rejection wick sweeping a prior low, closed back above — valid rejection' : 'Bullish rejection wick forming' });
+  }
+  if (upperWick / range >= 0.55 && upperWick >= body * 1.8 && last.c < last.h - range * 0.5) {
+    const swept = last.h > priorHigh;
+    out.rejections.push({ direction: 'bearish', barT: last.t, sweptPivot: swept,
+      text: swept ? 'Rejection wick sweeping a prior high, closed back below — valid rejection' : 'Bearish rejection wick forming' });
+  }
+  const w4 = closedBars.slice(-4);
+  if (w4.length === 4) {
+    const [b0, b1, b2] = w4;
+    const rangesAvg = ((b0.h - b0.l) + (b1.h - b1.l) + (b2.h - b2.l)) / 3;
+    const upTrend = b0.c < b1.c && b1.c < b2.c;
+    const downTrend = b0.c > b1.c && b1.c > b2.c;
+    if (upTrend && upperWick / range > 0.45 && range < rangesAvg * 0.85)
+      out.exhaustion.push({ direction: 'bearish', barT: last.t, text: 'Upside momentum stalling — bullish exhaustion into resistance' });
+    if (downTrend && lowerWick / range > 0.45 && range < rangesAvg * 0.85)
+      out.exhaustion.push({ direction: 'bullish', barT: last.t, text: 'Downside momentum stalling — bearish exhaustion into support' });
+  }
+  const w3 = closedBars.slice(-3);
+  if (w3.length === 3) {
+    const avgRange = w3.reduce((a, b) => a + (b.h - b.l), 0) / 3;
+    const smallBodies = w3.every(b => Math.abs(b.c - b.o) < ((b.h - b.l) || 1e-9) * 0.4);
+    const netMove = Math.abs(w3[2].c - w3[0].o);
+    if (smallBodies && avgRange > 0 && netMove < avgRange * 0.6)
+      out.absorption.push({ barT: last.t, text: 'Compression after a move — possible absorption of aggressive orders' });
+  }
+  if (keyOpens && keyOpens.length) {
+    for (const level of keyOpens) {
+      const crossedUp = last.h >= level.price && last.c < level.price && upperWick / range >= 0.4;
+      const crossedDown = last.l <= level.price && last.c > level.price && lowerWick / range >= 0.4;
+      if (crossedUp) out.keyOpenManip.push({ direction: 'bearish', barT: last.t, text: `Swept ${level.label} and rejected back below` });
+      if (crossedDown) out.keyOpenManip.push({ direction: 'bullish', barT: last.t, text: `Swept ${level.label} and rejected back above` });
+    }
+  }
+  return out;
+}
+function detectSMT(idA, idB, closedA, pivotsA, closedB, pivotsB, relation) {
+  if (closedA.length < 10 || closedB.length < 10) return null;
+  const ah = pivotsA.highs.slice(-2), al = pivotsA.lows.slice(-2);
+  const bh = pivotsB.highs.slice(-2), bl = pivotsB.lows.slice(-2);
+  const barT = closedA[closedA.length - 1].t;
+  if (relation === 'correlated') {
+    if (ah.length === 2 && bh.length === 2 && ah[1].price > ah[0].price && !(bh[1].price > bh[0].price))
+      return { direction: 'bearish', key: `${idA}H${ah[1].t}`, barT, text: `${idA} printed a higher high, ${idB} failed to confirm — bearish SMT divergence` };
+    if (al.length === 2 && bl.length === 2 && al[1].price < al[0].price && !(bl[1].price < bl[0].price))
+      return { direction: 'bullish', key: `${idA}L${al[1].t}`, barT, text: `${idA} printed a lower low, ${idB} failed to confirm — bullish SMT divergence` };
+    return null;
+  }
+  if (bl.length === 2 && ah.length === 2 && bl[1].price < bl[0].price && !(ah[1].price > ah[0].price))
+    return { direction: 'bearish', key: `${idB}L${bl[1].t}`, barT, text: `${idB} swept to a new low, ${idA} did not confirm a higher high — bearish SMT on ${idA}` };
+  if (bh.length === 2 && al.length === 2 && bh[1].price > bh[0].price && !(al[1].price < al[0].price))
+    return { direction: 'bullish', key: `${idB}H${bh[1].t}`, barT, text: `${idB} swept to a new high, ${idA} did not confirm a lower low — bullish SMT on ${idA}` };
+  return null;
+}
+
+/* ============================================================
+   STATE
+   ============================================================ */
+let timeframe = 3;
+let isLive = true;
+let statusMap = {};
+let alerts = [];
+let flash = null;
+let notifPerm = (typeof Notification !== 'undefined') ? Notification.permission : 'unsupported';
+const store = {};       // symId -> Map(t -> candle)
+const seen = new Set(); // dedupe fingerprints
+let audioCtx = null;
+let pollTimer = null;
+
+function armAudio() {
+  if (audioCtx) return;
+  try { const Ctx = window.AudioContext || window.webkitAudioContext; if (Ctx) audioCtx = new Ctx(); } catch (e) {}
+}
+function playBeep() {
+  try {
+    if (!audioCtx) return;
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine'; o.frequency.value = 880;
+    g.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.14, audioCtx.currentTime + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.35);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + 0.4);
+  } catch (e) {}
+}
+function tryNotify(a) {
+  try {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    new Notification(`${a.type} · ${a.symbol}`, { body: a.text });
+  } catch (e) {}
+}
+
+/* ============================================================
+   POLL + ANALYSIS
+   ============================================================ */
+async function pollOnce() {
+  const results = await Promise.allSettled(SYMBOLS.map(s => fetchCandles(s)));
+  results.forEach((r, idx) => {
+    const sym = SYMBOLS[idx];
+    if (r.status === 'fulfilled') {
+      const map = store[sym.id] || new Map();
+      for (const c of r.value) map.set(c.t, c);
+      if (map.size > 900) {
+        const keys = [...map.keys()].sort((a, b) => a - b);
+        for (let i = 0; i < keys.length - 700; i++) map.delete(keys[i]);
+      }
+      store[sym.id] = map;
+      statusMap[sym.id] = { ok: true, msg: 'live', at: Date.now() };
+    } else {
+      statusMap[sym.id] = { ok: false, msg: String((r.reason && r.reason.message) || r.reason), at: Date.now() };
+    }
+  });
+  const analysis = computeAnalysis();
+  generateAlerts(analysis);
+  renderHeader();
+  renderTiles(analysis);
+  renderAlerts();
+}
+function computeAnalysis() {
+  const keyOpens = todaysKeyOpens();
+  const bySym = {};
+  for (const sym of SYMBOLS) {
+    const map = store[sym.id];
+    const raw = map ? [...map.values()].sort((a, b) => a.t - b.t) : [];
+    const bars = resample(raw, timeframe);
+    const formingT = bars.length && (Date.now() / 1000 < bars[bars.length - 1].t + timeframe * 60) ? bars[bars.length - 1].t : null;
+    const closed = formingT !== null ? bars.slice(0, -1) : bars;
+    const pivots = findPivots(closed, 2);
+    const rets = returnsOf(closed);
+    const openLevels = keyOpens.filter(k => k.ms / 1000 <= (closed.length ? closed[closed.length - 1].t : 0))
+      .map(k => { const barAtOpen = closed.find(b => b.t >= k.ms / 1000); return barAtOpen ? { ...k, price: barAtOpen.o } : null; })
+      .filter(Boolean);
+    const signals = computeSignals(closed, openLevels);
+    bySym[sym.id] = { bars, closed, formingT, pivots, rets, openLevels, signals, last: bars[bars.length - 1] || null };
+  }
+  const pairResults = PAIRS.map(p => {
+    const A = bySym[p.a], B = bySym[p.b];
+    const corr = pearson(A.rets, B.rets);
+    const smt = detectSMT(p.a, p.b, A.closed, A.pivots, B.closed, B.pivots, p.relation);
+    return { ...p, corr, smt };
+  });
+  return { bySym, pairResults };
+}
+function generateAlerts(analysis) {
+  const fresh = [];
+  analysis.pairResults.forEach(p => {
+    if (p.smt) {
+      const fp = `SMT|${p.id}|${p.smt.key}`;
+      if (!seen.has(fp)) { seen.add(fp); fresh.push({ id: fp, ts: Date.now(), type: 'SMT Divergence', priority: 'high', symbol: `${p.a}/${p.b}`, tf: timeframe, direction: p.smt.direction, text: p.smt.text }); }
+    }
+  });
+  SYMBOLS.forEach(sym => {
+    const sig = analysis.bySym[sym.id].signals;
+    sig.rejections.forEach(r => {
+      const fp = `REJ|${sym.id}|${timeframe}|${r.barT}|${r.direction}`;
+      if (!seen.has(fp)) { seen.add(fp); fresh.push({ id: fp, ts: Date.now(), type: 'Rejection Wick', priority: r.sweptPivot ? 'high' : 'normal', symbol: sym.id, tf: timeframe, direction: r.direction, text: r.text }); }
+    });
+    sig.absorption.forEach(a => {
+      const fp = `ABS|${sym.id}|${timeframe}|${a.barT}`;
+      if (!seen.has(fp)) { seen.add(fp); fresh.push({ id: fp, ts: Date.now(), type: 'Absorption', priority: 'normal', symbol: sym.id, tf: timeframe, direction: 'neutral', text: a.text }); }
+    });
+    sig.exhaustion.forEach(e => {
+      const fp = `EXH|${sym.id}|${timeframe}|${e.barT}|${e.direction}`;
+      if (!seen.has(fp)) { seen.add(fp); fresh.push({ id: fp, ts: Date.now(), type: 'Exhaustion', priority: 'normal', symbol: sym.id, tf: timeframe, direction: e.direction, text: e.text }); }
+    });
+    sig.keyOpenManip.forEach(k => {
+      const fp = `KOM|${sym.id}|${timeframe}|${k.barT}|${k.direction}`;
+      if (!seen.has(fp)) { seen.add(fp); fresh.push({ id: fp, ts: Date.now(), type: 'Key Open Sweep', priority: 'high', symbol: sym.id, tf: timeframe, direction: k.direction, text: k.text }); }
+    });
+  });
+  if (fresh.length) {
+    alerts = [...fresh.reverse(), ...alerts].slice(0, 100);
+    const hi = fresh.find(a => a.priority === 'high');
+    if (hi) {
+      flash = hi; playBeep(); tryNotify(hi);
+      renderFlash();
+      setTimeout(() => { if (flash && flash.id === hi.id) { flash = null; renderFlash(); } }, 6000);
+    }
+  }
+}
+
+/* ============================================================
+   RENDER HELPERS
+   ============================================================ */
+const ALERT_COLOR = { 'SMT Divergence': C.signal, 'Rejection Wick': C.bull, 'Key Open Sweep': C.signal, 'Absorption': C.info, 'Exhaustion': C.violet };
+
+function corrBadgeHTML(label, corr, smt) {
+  if (corr === null || corr === undefined) return '';
+  const pct = Math.round(corr * 100);
+  const active = !!smt;
+  return `<div class="badge ${active ? 'active pulseb' : ''}">
+    <span>↔ ${label}</span><span>${pct >= 0 ? '+' : ''}${pct}%</span>
+    ${active ? `<span>SMT ${smt.direction === 'bullish' ? '▲' : '▼'}</span>` : ''}
+  </div>`;
+}
+function candleChartSVG(bars, formingT, keyOpens, pivots, rejectionBarTs, height = 170) {
+  const visible = bars.slice(-50);
+  if (visible.length === 0) return `<div style="height:${height}px;display:flex;align-items:center;justify-content:center;color:${C.mute};font-size:12px;" class="mono">waiting for candles…</div>`;
+  const W = 600, H = height;
+  const highs = visible.map(b => b.h), lows = visible.map(b => b.l);
+  let maxP = Math.max(...highs), minP = Math.min(...lows);
+  const pad = (maxP - minP) * 0.12 || Math.max(maxP * 0.001, 0.0001);
+  maxP += pad; minP -= pad;
+  const priceToY = p => H - ((p - minP) / (maxP - minP || 1)) * H;
+  const n = visible.length, slot = W / n, cw = Math.max(2, slot * 0.58);
+  const startIdx = bars.length - n;
+
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="none">`;
+  (keyOpens || []).filter(k => k.price >= minP && k.price <= maxP).forEach(k => {
+    const y = priceToY(k.price);
+    svg += `<line x1="0" x2="${W}" y1="${y}" y2="${y}" stroke="${k.color}" stroke-dasharray="4 3" stroke-width="1" opacity="0.55"/>`;
+    svg += `<text x="${W - 4}" y="${y - 3}" font-size="9" fill="${k.color}" text-anchor="end" font-family="monospace">${k.label}</text>`;
+  });
+  visible.forEach((b, i) => {
+    const x = i * slot + slot / 2;
+    const isUp = b.c >= b.o;
+    const bodyTop = priceToY(Math.max(b.o, b.c)), bodyBot = priceToY(Math.min(b.o, b.c));
+    const isRejection = rejectionBarTs.has(b.t);
+    const isForming = b.t === formingT;
+    const fill = isUp ? C.bull : C.bear;
+    svg += `<g opacity="${isForming ? 0.5 : 1}">
+      <line x1="${x}" x2="${x}" y1="${priceToY(b.h)}" y2="${priceToY(b.l)}" stroke="${isRejection ? C.signal : fill}" stroke-width="${isRejection ? 1.6 : 1}"/>
+      <rect x="${x - cw / 2}" y="${Math.min(bodyTop, bodyBot)}" width="${cw}" height="${Math.max(1, Math.abs(bodyBot - bodyTop))}" fill="${fill}" stroke="${isRejection ? C.signal : 'none'}" stroke-width="${isRejection ? 1.3 : 0}"/>
+    </g>`;
+  });
+  (pivots || []).forEach(p => {
+    const li = p.i - startIdx;
+    if (li < 0 || li >= n) return;
+    const x = li * slot + slot / 2;
+    const y = priceToY(p.price) + (p.type === 'high' ? -7 : 7);
+    svg += `<circle cx="${x}" cy="${y}" r="2" fill="${C.mute}"/>`;
+  });
+  svg += `</svg>`;
+  return svg;
+}
+
+/* ============================================================
+   STATIC SHELL (built once)
+   ============================================================ */
+function buildShell() {
+  document.getElementById('app').innerHTML = `
+    <div class="row between wrap-row" style="margin-bottom:14px;">
+      <div>
+        <h1>SMT / REJECTION MONITOR</h1>
+        <div class="sub mono">NQ↔ES · EURUSD↔DXY · 1m candles resampled live</div>
+      </div>
+      <div class="row gap10 wrap-row">
+        <span id="liveIndicator" class="row gap6 mono" style="font-size:11px;"></span>
+        <button id="btnLive"></button>
+        <button id="btnRefresh" class="ghost">Refresh</button>
+        <button id="btnSettings" class="ghost">⚙</button>
+      </div>
+    </div>
+
+    <div class="row gap6" id="tfBar" style="margin-bottom:14px;flex-wrap:wrap;"></div>
+
+    <div class="settings" id="settingsPanel">
+      <div class="sub" style="margin-bottom:6px;">Data feed — no API key needed</div>
+      <div class="sub" style="color:var(--textmute);line-height:1.5;">
+        NQ, ES/US500 and DXY use ETF proxies (QQQ, SPY, UUP) — free live futures/index feeds aren't available.
+        EURUSD uses spot forex candles. Equity-proxy tiles will show gaps outside 9:30–16:00 ET.
+        Each poll tries a couple of public relays in order, so a single one being slow or briefly rate-limited
+        won't blank the chart — the per-tile dot goes red only if all of them fail.
+      </div>
+      <button id="btnNotif" class="ghost" style="margin-top:10px;"></button>
+    </div>
+
+    <div class="flash" id="flashBanner"></div>
+
+    <div class="grid4" id="tilesGrid"></div>
+
+    <div style="margin-top:20px;">
+      <div style="font-size:13px;font-weight:700;margin-bottom:8px;color:var(--textsub);letter-spacing:.4px;">ALERT FEED</div>
+      <div id="alertList"></div>
+    </div>
+
+    <div class="footnote">
+      Polling every 30s for 1-minute candles, resampled client-side into <span id="tfLabel"></span>-minute bars.
+      Rejection wicks, absorption, exhaustion and SMT divergence are all evaluated on the last fully closed bar only.
+      Key-open lines: Midnight, London, NY 8:30, NY Cash — all in NY time, converted to your local clock automatically.
+    </div>
+  `;
+
+  // Timeframe pills
+  const tfBar = document.getElementById('tfBar');
+  TIMEFRAMES.forEach(tf => {
+    const b = document.createElement('button');
+    b.className = 'pill' + (tf === timeframe ? ' active' : '');
+    b.textContent = tf + 'm';
+    b.onclick = () => { armAudio(); timeframe = tf; document.getElementById('tfLabel').textContent = timeframe;
+      [...tfBar.children].forEach(c => c.classList.remove('active')); b.classList.add('active');
+      const a = computeAnalysis(); renderTiles(a); };
+    tfBar.appendChild(b);
+  });
+  document.getElementById('tfLabel').textContent = timeframe;
+
+  document.getElementById('btnLive').onclick = () => { armAudio(); isLive = !isLive; updateLiveButton(); if (isLive) startLive(); else stopLive(); };
+  document.getElementById('btnRefresh').onclick = () => { armAudio(); pollOnce(); };
+  document.getElementById('btnSettings').onclick = () => document.getElementById('settingsPanel').classList.toggle('open');
+  const btnNotif = document.getElementById('btnNotif');
+  if (typeof Notification !== 'undefined') {
+    btnNotif.textContent = notifPerm === 'granted' ? 'Push alerts enabled ✓' : 'Enable push alerts';
+    btnNotif.onclick = () => { armAudio(); try { Notification.requestPermission().then(p => { notifPerm = p; btnNotif.textContent = p === 'granted' ? 'Push alerts enabled ✓' : 'Enable push alerts'; }); } catch (e) {} };
+  } else { btnNotif.style.display = 'none'; }
+
+  updateLiveButton();
+  renderHeader();
+  renderFlash();
+  renderAlerts();
+}
+function updateLiveButton() { document.getElementById('btnLive').textContent = isLive ? 'Pause' : 'Resume'; }
+function renderHeader() {
+  const anyOk = Object.values(statusMap).some(s => s && s.ok);
+  const el = document.getElementById('liveIndicator');
+  const on = isLive && anyOk;
+  el.className = 'row gap6 mono' + (on ? ' liveb' : '');
+  el.innerHTML = `<span class="dot ${isLive ? (anyOk ? 'ok' : 'bad') : ''}"></span> ${isLive ? 'LIVE' : 'PAUSED'}`;
+}
+function renderFlash() {
+  const el = document.getElementById('flashBanner');
+  if (!flash) { el.classList.remove('show'); el.innerHTML = ''; return; }
+  el.classList.add('show');
+  el.innerHTML = `<span><strong>${flash.type}</strong> · ${flash.symbol} — ${flash.text}</span>
+    <button class="ghost" style="background:transparent;border:none;color:var(--signal);font-size:14px;padding:0;" onclick="window.__dismissFlash()">✕</button>`;
+}
+window.__dismissFlash = () => { flash = null; renderFlash(); };
+
+function renderTiles(analysis) {
+  const grid = document.getElementById('tilesGrid');
+  grid.innerHTML = SYMBOLS.map(sym => {
+    const d = analysis.bySym[sym.id];
+    const status = statusMap[sym.id];
+    const pair = PAIRS.find(p => p.a === sym.id || p.b === sym.id);
+    const pairResult = pair ? analysis.pairResults.find(p => p.id === pair.id) : null;
+    const otherLabel = pair ? (pair.a === sym.id ? pair.b : pair.a) : null;
+    const last = d.last;
+    const rejectionBarTs = new Set(d.signals.rejections.map(r => r.barT));
+    const pivotList = [...d.pivots.highs.map(p => ({ ...p, type: 'high' })), ...d.pivots.lows.map(p => ({ ...p, type: 'low' }))];
+    const chgPct = last && d.bars.length > 1 ? ((last.c - d.bars[0].o) / d.bars[0].o) * 100 : null;
+
+    return `<div class="tile">
+      <div class="tilehead">
+        <div class="row between" style="align-items:flex-start;gap:8px;">
+          <div>
+            <div class="row gap6"><span class="dot ${status ? (status.ok ? 'ok' : 'bad') : ''}"></span><span style="font-weight:700;font-size:14.5px;">${sym.label}</span></div>
+            <div style="font-size:10.5px;color:var(--textmute);margin-top:1px;">${sym.sublabel}</div>
+          </div>
+          <div style="text-align:right;">
+            <div class="mono" style="font-size:14.5px;font-weight:600;">${last ? last.c.toFixed(sym.decimals) : '—'}</div>
+            ${chgPct !== null ? `<div class="mono" style="font-size:11px;color:${chgPct >= 0 ? C.bull : C.bear};">${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%</div>` : ''}
+          </div>
+        </div>
+        ${pairResult ? `<div style="margin-top:8px;">${corrBadgeHTML(otherLabel, pairResult.corr, pairResult.smt)}</div>` : ''}
+        ${status && !status.ok ? `<div style="font-size:10.5px;color:${C.bear};margin-top:6px;">⚠ ${status.msg}</div>` : ''}
+      </div>
+      <div style="padding:10px 8px 4px;">${candleChartSVG(d.bars, d.formingT, d.openLevels, pivotList, rejectionBarTs)}</div>
+      <div class="row gap10 mono" style="padding:4px 14px 12px;font-size:10.5px;color:var(--textmute);">
+        <span>rej ${d.signals.rejections.length}</span><span>absorb ${d.signals.absorption.length}</span><span>exh ${d.signals.exhaustion.length}</span><span>${timeframe}m · ${d.closed.length} closed bars</span>
+      </div>
+    </div>`;
+  }).join('');
+}
+function renderAlerts() {
+  const el = document.getElementById('alertList');
+  if (alerts.length === 0) { el.innerHTML = `<div class="alertEmpty">No signals yet. Alerts fire only on fully closed candles — the monitor won't repaint past calls.</div>`; return; }
+  el.innerHTML = alerts.map(a => {
+    const color = ALERT_COLOR[a.type] || C.mute;
+    return `<div class="alertRow" style="border-left-color:${color};">
+      <div class="mono" style="font-size:10.5px;color:var(--textmute);min-width:62px;">${new Date(a.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</div>
+      <div style="flex:1;">
+        <div style="font-size:12px;font-weight:600;color:${color};">${a.type} · ${a.symbol} · ${a.tf}m ${a.direction !== 'neutral' ? (a.direction === 'bullish' ? '▲' : '▼') : ''}</div>
+        <div style="font-size:12px;color:var(--textsub);margin-top:1px;">${a.text}</div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+/* ============================================================
+   LIVE POLLING
+   ============================================================ */
+function startLive() { if (pollTimer) return; pollOnce(); pollTimer = setInterval(pollOnce, POLL_MS); }
+function stopLive() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+
+buildShell();
+if (isLive) startLive();
+</script>
+</body>
+</html>
